@@ -191,16 +191,58 @@ function M.cell_filter(filter)
     return changed and table.concat(keys, ",") or nil
 end
 
+---`metadata` ноутбука на диске; {} — если не читается.
+---@param path string
+---@return table
+local function metadata(path)
+    local ok, nb = pcall(function()
+        return vim.json.decode(table.concat(vim.fn.readfile(path), "\n"))
+    end)
+    return ok and type(nb) == "table" and type(nb.metadata) == "table" and nb.metadata or {}
+end
+
 ---Аргументы jupytext, чтобы `jncell` доходил до буфера и обратно (M.cell_filter).
 ---@param path string ноутбук на диске
 ---@return string[]
 local function keep_ids(path)
-    local ok, nb = pcall(function()
-        return vim.json.decode(table.concat(vim.fn.readfile(path), "\n"))
-    end)
-    local jt = ok and type(nb) == "table" and type(nb.metadata) == "table" and nb.metadata.jupytext
+    local jt = metadata(path).jupytext
     local filter = type(jt) == "table" and M.cell_filter(jt.cell_metadata_filter)
     return filter and { "--opt", "cell_metadata_filter=" .. filter } or {}
+end
+
+---YAML-шапка для записи: kernelspec и jupytext-метаданные самого ноутбука.
+---
+---Без шапки jupytext не знает основного языка и выбирает его голосованием по фенсам
+---(python с форой 0.5). Стоит sql-ячейкам перевесить python — основным становится sql:
+---у sql-ячеек пропадает `%%sql` (а `magic_args` уезжает в метаданные ячейки), python
+---получает `%%python`, и ядро такой ноутбук уже не выполнит. Шапка из метаданных того же
+---файла, поверх которого пишет `--update`, языка не меняет и метаданных не трогает: на
+---этих ключах jupytext берёт текст, а в тексте ровно то, что было в файле. Значения —
+---json: это валидный YAML, а `jupyter:` верхним ключом jupytext требует блочным.
+---@param md table metadata ноутбука
+---@return string
+function M.header(md)
+    local meta = {}
+    if type(md.kernelspec) == "table" then
+        meta.kernelspec = md.kernelspec
+    end
+    local jt = type(md.jupytext) == "table" and vim.deepcopy(md.jupytext) or {}
+    if not (meta.kernelspec and meta.kernelspec.language) and not jt.main_language then
+        -- без языка в kernelspec jupytext и сам пишет main_language — здесь он хотя бы верный
+        local li = type(md.language_info) == "table" and md.language_info.name
+        jt.main_language = type(li) == "string" and li or "python"
+    end
+    if next(jt) then
+        meta.jupytext = jt
+    end
+    local lines = { "---", "jupyter:" }
+    for _, key in ipairs({ "kernelspec", "jupytext" }) do
+        if meta[key] then
+            table.insert(lines, ("  %s: %s"):format(key, vim.json.encode(meta[key])))
+        end
+    end
+    table.insert(lines, "---")
+    return table.concat(lines, "\n") .. "\n\n"
 end
 
 ---@param text string
@@ -367,7 +409,9 @@ function M.write(buf, path, range)
             err = not ok and "не удалось записать временный файл" or nil
         end
         if ok then
-            local text = table.concat(M.trim(lines), "\n") .. "\n"
+            -- своя шапка в буфере (вставили руками) главнее: вторая стала бы raw-ячейкой
+            local own = #M.strip_header(lines) ~= #lines
+            local text = (own and "" or M.header(metadata(tmp))) .. table.concat(M.trim(lines), "\n") .. "\n"
             local args = vim.list_extend({ "--quiet", "--from", M.FORMAT, "--to", "ipynb", "--update" }, keep_ids(tmp))
             local _
             _, err = jupytext(vim.list_extend(args, { "--output", tmp, "-" }), text)

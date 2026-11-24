@@ -224,6 +224,33 @@ describe("ipynb: свои BufReadCmd и BufWriteCmd", function()
         assert.equals(3, #nb.cells)
     end)
 
+    it(":w не делает sql основным языком, когда sql-ячеек больше, чем python", function()
+        if not available then
+            return
+        end
+        local function code(id, src)
+            return { cell_type = "code", id = id, execution_count = vim.NIL, metadata = vim.empty_dict(),
+                outputs = {}, source = { src } }
+        end
+        notebook(path, {
+            code("c1", "%%sql\nselect 1"),
+            code("c2", "x = 1"),
+            code("c3", "%%sql df_name=a\nselect 2"),
+        })
+        vim.cmd.edit(path)
+        assert.is_true(vim.list_contains(lines(), "```sql"))
+
+        vim.api.nvim_buf_set_lines(0, -1, -1, false, { "", "```sql", "select 3", "```" })
+        vim.cmd("silent write")
+
+        local nb = decode(path)
+        local src = vim.tbl_map(function(c) return table.concat(c.source, "") end, nb.cells)
+        assert.same({ "%%sql\nselect 1", "x = 1", "%%sql df_name=a\nselect 2", "%%sql\nselect 3" }, src)
+        assert.is_nil(nb.cells[3].metadata.magic_args)
+        assert.equals("python3", nb.metadata.kernelspec.name)
+        assert.is_nil(nb.metadata.jupytext)
+    end)
+
     it("новый ноутбук заполняется из vim.g.jupyter_new_notebook", function()
         if not available then
             return
