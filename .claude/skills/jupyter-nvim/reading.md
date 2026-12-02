@@ -42,6 +42,11 @@ $JN show "$NB" e93d               # last run; --run 12 — that run (numbers fro
 $JN show "$NB" e93d --rows 200    # more table rows (default 50); --all — table and text whole
 ```
 
+If the cell is running right now (yours or the user's), `jn show` and `jn path` without `--run`
+do not print the previous result. They answer `e93d #13 running — итога ещё нет; дождаться:
+jn wait …; прошлый #12: --run 12` and exit 1: the run on disk is the old one. Wait with `jn
+wait "$NB" e93d`, then show it. Use `--run 12` only if you really want the old run.
+
 ```
 e93d #12 ok · table 1070×9 · 42.7s
 ## text · строк: 1 · /…/.jupyter-out/01_eda/e93d/12.txt

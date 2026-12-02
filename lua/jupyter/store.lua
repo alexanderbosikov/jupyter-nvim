@@ -214,6 +214,21 @@ function Store:last_run(cell_id)
     return self:to_run(self:last_record(cell_id))
 end
 
+---Наибольший номер прогона в индексе — с него продолжается счётчик новой жизни nvim.
+---@return integer
+function Store:max_run_id()
+    self:ensure_loaded()
+    local max = 0
+    for _, records in pairs(self.history) do
+        for _, record in ipairs(records) do
+            if type(record.run_id) == "number" and record.run_id > max then
+                max = record.run_id
+            end
+        end
+    end
+    return max
+end
+
 ---Самый свежий прогон по всем ячейкам: чем заполнить окно при открытии ноутбука.
 ---@return table|nil
 function Store:latest_record()

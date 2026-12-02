@@ -566,6 +566,10 @@ function M.session(buf)
     local said_blocked = 0
     ex = exec.new({
         kernel = k,
+        last_run_id = function()
+            local session = sessions[buf]
+            return session and session.store:max_run_id() or 0
+        end,
         blocked = function(cell_id)
             local claim = agent.claim_of(buf, cell_id)
             if not claim then
@@ -2542,6 +2546,53 @@ function M.agent_run(opts)
         run_id = run.run_id,
         kernel = { since = s.kernel.since, attached = s.kernel.attached },
         not_run_above = not_run_above(s, buf, cell),
+    }
+end
+
+---Прервать выполнение по просьбе агента — как `:JupyterInterrupt` (SIGINT ядру, Ctrl+C):
+---nb_utils на KeyboardInterrupt сам отменяет запрос на сервере. Очередь запусков
+---сбрасывается — как у человека: после «стоп» следующие ячейки считать незачем.
+---
+---`cell` — защита от промаха: прервать, только если выполняется именно она. Прерывание
+---бьёт по ядру, а не по ячейке, и без проверки агент, опоздав, снял бы чужой прогон —
+---ячейку, которую человек запустил после.
+---@param opts table notebook — путь (или buf); cell — id ячейки, которая должна выполняться
+---@return table { ok, interrupted = { cell_id, run_id } | nil, dropped = { "id:run" } } | { ok = false, reason, msg }
+function M.agent_interrupt(opts)
+    opts = opts or {}
+    local buf = target_buf(opts)
+    local s = buf and sessions[buf]
+    if not (s and s.started and s.exec) then
+        return { ok = false, reason = "no_kernel", msg = "у ноутбука нет ядра — прерывать нечего" }
+    end
+    local running, dropped = nil, {}
+    for id, run in pairs(s.exec.runs) do
+        if run.status == "running" then
+            running = run
+        elseif run.status == "queued" then
+            table.insert(dropped, ("%s:%s"):format(id, run.run_id))
+        end
+    end
+    table.sort(dropped)
+    if opts.cell then
+        local run = s.exec:run_for(opts.cell)
+        if not exec.is_busy(run) then
+            return { ok = false, reason = "not_running", msg = ("ячейка %s не выполняется и не в очереди"):format(opts.cell),
+                running = running and running.cell_id or nil }
+        end
+        if run.status == "queued" then
+            return { ok = false, reason = "queued", msg = ("%s ещё в очереди, выполняется %s: прерывание сняло бы её"):format(
+                opts.cell, running and running.cell_id or "?"), running = running and running.cell_id or nil }
+        end
+    end
+    if not running and #dropped == 0 then
+        return { ok = true, interrupted = nil, dropped = {}, msg = "ничего не выполняется" }
+    end
+    s.kernel:interrupt()
+    return {
+        ok = true,
+        interrupted = running and { cell_id = running.cell_id, run_id = running.run_id } or nil,
+        dropped = dropped,
     }
 end
 

@@ -21,6 +21,12 @@
 
 Печатает сокет победителя. Код возврата 1 — подходящего нет или двое равны: тогда на
 stderr кандидаты, и агент спрашивает человека, а не выбирает наугад.
+
+Скорость. Сокетов бывает под два десятка, и старые nvim (дни аптайма) на --remote-expr
+не отвечают — каждый съедал весь таймаут, по очереди: 15 × 3 с = 45 с на любой вызов jn.
+Поэтому nvim опрашиваются параллельно с таймаутом PROBE_TIMEOUT (живой отвечает за
+миллисекунды), а сокет, выбранный для ноутбука, запоминается: в следующий раз сначала
+спрашивается он, и если ноутбук там по-прежнему открыт — сканирования нет вовсе.
 """
 
 from __future__ import annotations
@@ -33,6 +39,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
 
@@ -98,6 +105,9 @@ def sockets() -> list[str]:
 # Без этого «сокеты есть, но никто не ответил» печаталось как «nvim не запущен»
 LAST: dict[str, Any] = {"sockets": 0, "failures": []}
 
+# живой nvim отвечает за миллисекунды; зависший держал бы весь таймаут
+PROBE_TIMEOUT = 1.0
+
 
 def query(sock: str, notebook: str) -> dict[str, Any] | None:
     expr = EXPR.replace("{path}", json.dumps(notebook))
@@ -106,7 +116,7 @@ def query(sock: str, notebook: str) -> dict[str, Any] | None:
         # stdin не терминал: из интерактивного шелла nvim иначе пишет перед ответом
         # управляющие последовательности, и строка ответа не начинается с `{`
         proc = subprocess.run([nvim, "--server", sock, "--remote-expr", expr],
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=3)
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=PROBE_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as e:
         LAST["failures"].append((sock, f"{type(e).__name__}: {e}"))
         return None
@@ -187,6 +197,35 @@ def pick(found: dict[str, dict[str, Any]], me: dict[str, Any], notebook: str) ->
     return ranked[0][2], ranked
 
 
+def _cache_file() -> Path:
+    state = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    return Path(state, "nvim", "jupyter", "find_nvim.json")
+
+
+def _cache_read() -> dict[str, str]:
+    try:
+        data = json.loads(_cache_file().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _cache_write(notebook: str, sock: str | None) -> None:
+    data = _cache_read()
+    if sock:
+        data[notebook] = sock
+    elif data.pop(notebook, None) is None:
+        return
+    try:
+        f = _cache_file()
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(data), encoding="utf-8")
+        tmp.replace(f)
+    except OSError:
+        pass
+
+
 def locate(notebook: str, socks: list[str] | None = None,
            ask: Callable[[str, str], dict | None] = query) -> tuple[str | None, list]:
     """Сокет nvim для ноутбука и кандидаты по очкам — то, что печатает `main`."""
@@ -197,15 +236,32 @@ def locate(notebook: str, socks: list[str] | None = None,
         "hws": os.environ.get("HERDR_WORKSPACE_ID"),
         "tmux": tmux_where(os.environ.get("TMUX_PANE")),
     }
-    found = {}
+    use_cache = socks is None and bool(notebook)
+    LAST.update(sockets=0, failures=[])
+    if use_cache:
+        cached = _cache_read().get(notebook)
+        if cached and os.path.exists(cached):
+            nv = ask(cached, notebook)
+            # ноутбук там всё ещё открыт — тот же nvim, что выбрали в прошлый раз
+            if nv and nv.get("nb") and not nv.get("viewer"):
+                nv["tmux"] = tmux_where(nv.get("tmux_pane")) if me["tmux"] else None
+                pts, why = score(nv, me, notebook)
+                LAST["sockets"] = 1
+                return cached, [(pts, [*why, "запомнен с прошлого раза"], cached, nv)]
     socks = socks if socks is not None else sockets()
     LAST.update(sockets=len(socks), failures=[])
-    for sock in socks:
-        nv = ask(sock, notebook)
-        if nv:
-            nv["tmux"] = tmux_where(nv.get("tmux_pane")) if me["tmux"] else None
-            found[sock] = nv
-    return pick(found, me, notebook)
+    found = {}
+    if socks:
+        with ThreadPoolExecutor(max_workers=min(32, len(socks))) as pool:
+            answers = list(pool.map(lambda s: ask(s, notebook), socks))
+        for sock, nv in zip(socks, answers):
+            if nv:
+                nv["tmux"] = tmux_where(nv.get("tmux_pane")) if me["tmux"] else None
+                found[sock] = nv
+    best, ranked = pick(found, me, notebook)
+    if use_cache:
+        _cache_write(notebook, best if best and found[best].get("nb") else None)
+    return best, ranked
 
 
 def explain(ranked: list) -> str:

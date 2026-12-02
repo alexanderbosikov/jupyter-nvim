@@ -117,3 +117,54 @@ def test_query_from_interactive_terminal(monkeypatch):
     monkeypatch.setattr(find_nvim.subprocess, "run", fake_run)
     assert find_nvim.query("/s", "/w/x.ipynb") == {"pid": 7, "cwd": "/w", "nb": 1}
     assert seen["stdin"] is subprocess.DEVNULL, "терминал nvim-клиенту не отдаём"
+
+
+def test_sockets_are_probed_in_parallel(monkeypatch, tmp_path):
+    # 15 зависших nvim по очереди — 15 таймаутов; параллельно — один
+    import time
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+
+    def ask(sock, _nb):
+        time.sleep(0.3)
+        return {"pid": 1, "cwd": "/elsewhere", "nb": 2} if sock == "live" else None
+
+    t0 = time.monotonic()
+    best, _ = find_nvim.locate("", [f"hung{i}" for i in range(15)] + ["live"], ask)
+    assert best == "live"
+    assert time.monotonic() - t0 < 1.5
+
+
+def test_socket_for_notebook_is_remembered(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    socks = [tmp_path / "a", tmp_path / "b"]
+    for s in socks:
+        s.touch()
+    nb = str(tmp_path / "x.ipynb")
+    monkeypatch.setattr(find_nvim, "sockets", lambda: [str(s) for s in socks])
+    asked = []
+
+    def ask(sock, _nb):
+        asked.append(sock)
+        return {"pid": 1, "cwd": "/elsewhere", "nb": 2 if sock.endswith("b") else 0}
+
+    assert find_nvim.locate(nb, ask=ask)[0] == str(socks[1])
+    asked.clear()
+    assert find_nvim.locate(nb, ask=ask)[0] == str(socks[1])
+    assert asked == [str(socks[1])]
+
+
+def test_remembered_socket_is_dropped_when_notebook_closed(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    socks = [tmp_path / "a", tmp_path / "b"]
+    for s in socks:
+        s.touch()
+    nb = str(tmp_path / "x.ipynb")
+    monkeypatch.setattr(find_nvim, "sockets", lambda: [str(s) for s in socks])
+    where = {"open": "b"}
+
+    def ask(sock, _nb):
+        return {"pid": 1, "cwd": "/elsewhere", "nb": 2 if sock.endswith(where["open"]) else 0}
+
+    assert find_nvim.locate(nb, ask=ask)[0] == str(socks[1])
+    where["open"] = "a"
+    assert find_nvim.locate(nb, ask=ask)[0] == str(socks[0])

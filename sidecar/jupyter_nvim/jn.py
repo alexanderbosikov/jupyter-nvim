@@ -6,6 +6,7 @@
     jn text     <nb> [--cell ID]             текст ноутбука (или тело ячейки) из буфера
     jn run      <nb> <ячейка>… [--no-wait]   запустить по id (или row:N) и дождаться
     jn wait     <nb> <ячейка>[:<прогон>]…    дождаться прогонов (как jn-wait)
+    jn interrupt <nb> [ячейка]               прервать выполнение (Ctrl+C ядру), очередь сбросить
     jn history  <nb> <ячейка>                последние прогоны ячейки: статус, ошибка, пути
     jn show     <nb> <ячейка> [--run N]      все выводы прогона: таблица CSV-ом, текст как есть
     jn path     <nb> <ячейка> [--kind K]     путь к выводу последнего прогона — для своего polars
@@ -15,7 +16,10 @@
     jn claim    <nb> <файл> [--title T]      заявка на кусок из файла
     jn done     <nb> <заявка>                снять заявку
     jn touch    <nb> <заявка>                продлить заявку
+    jn save     <nb>                         сохранить буфер ноутбука (:w в nvim)
     jn pane     <имя из шапки промпта>       NB, SOCK, CLAIM для [jupyter.nvim]-промпта
+    jn export   <nb> [--pdf] [--open]        HTML/PDF с выводами из .jupyter-out; устаревшие
+                                             и непрогнанные ячейки сначала прогоняются
 
 Сокет nvim находится сам (jn-nvim): там, где ноутбук открыт, иначе в той же вкладке
 herdr / окне tmux. `--sock` — задать явно. Аргументы уходят в nvim JSON-файлом, а не
@@ -29,6 +33,7 @@ false`, причина в ответе); `run` и `wait` — коды jn-wait (1
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import shlex
@@ -40,7 +45,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any, Callable
 
-from . import find_nvim, peek, wait
+from . import export, find_nvim, peek, wait
 from .outdir import OutDir
 
 NO_NVIM = 4
@@ -104,8 +109,13 @@ def brief(snap: dict[str, Any]) -> str:
         if c.get("heading"):
             h = c["heading"]
             parts.append(h if len(h) <= 60 else h[:59] + "…")
+        live = c.get("live") or {}
         if c.get("running"):
-            parts.append((c.get("live") or {}).get("status", "running"))
+            parts.append(live.get("status", "running"))
+        elif live:
+            # прогон кончился, а в индекс не лёг: показывать с диска прошлый — значит
+            # выдать старый результат за итог этого запуска
+            parts.append(f"#{live.get('run_id')} {live.get('status')} (на диске нет)")
         elif last:
             st = f"#{last.get('run_id')} {last.get('status')}"
             if last.get("ename"):
@@ -158,7 +168,7 @@ def cell_text(snap: dict[str, Any], text: str, cell: str) -> str | None:
 
 
 UNSAVED = ("буфер не сохранён: правки только в nvim, в .ipynb на диске их нет (Lab, git, "
-           "передача файла их не увидят) — когда закончишь, попроси человека сохранить (:w)")
+           "передача файла их не увидят) — когда закончишь, сохрани: jn save")
 
 
 def _unsaved_path(notebook: str) -> Path:
@@ -286,8 +296,11 @@ def main(argv: list[str] | None = None, call: Call = remote,
     p = nb_cmd("run")
     p.add_argument("cells", nargs="+", metavar="ячейка", help="id или row:N")
     p.add_argument("--no-wait", action="store_true", help="только запустить: печатает пары для jn wait")
-    p.add_argument("--timeout", type=float, default=3600)
-    p.add_argument("--no-preview", action="store_true", help="только строка итога, без начала вывода")
+    run_output(p)
+    p = nb_cmd("interrupt")
+    p.add_argument("cell", nargs="?", metavar="ячейка", help="прервать, только если выполняется она")
+    p.add_argument("--timeout", type=float, default=60, help="секунд ждать, пока прерванная ячейка закончится")
+    nb_cmd("save")
     nb_cmd("history").add_argument("cell", metavar="ячейка")
     p = nb_cmd("path")
     p.add_argument("cell", metavar="ячейка")
@@ -303,8 +316,9 @@ def main(argv: list[str] | None = None, call: Call = remote,
     p.add_argument("--all", action="store_true", help="таблицу и текст целиком")
     p = nb_cmd("wait")
     p.add_argument("cells", nargs="+", metavar="ячейка[:прогон]")
-    p.add_argument("--timeout", type=float, default=3600)
-    p.add_argument("--no-preview", action="store_true", help="только строка итога, без начала вывода")
+    p.add_argument("--next", action="store_true",
+                   help="без номера: ждать следующий новый прогон, а не печатать последний")
+    run_output(p)
     p = nb_cmd("replace")
     p.add_argument("old", nargs="?", help="файл с текущим текстом куска ('-' — stdin)")
     p.add_argument("new", nargs="?", help="файл с новым текстом")
@@ -316,6 +330,8 @@ def main(argv: list[str] | None = None, call: Call = remote,
     where.add_argument("--before-heading")
     where.add_argument("--after-cell")
     where.add_argument("--at-end", action="store_true")
+    p.add_argument("--run", action="store_true", help="сразу запустить вставленные ячейки и дождаться, как jn run")
+    run_output(p)
     p = nb_cmd("claim")
     p.add_argument("file", help="файл с куском, встречающимся ровно раз ('-' — stdin)")
     p.add_argument("--title", default=None)
@@ -323,6 +339,16 @@ def main(argv: list[str] | None = None, call: Call = remote,
     for name in ("done", "touch"):
         nb_cmd(name).add_argument("token", type=int)
     sub.add_parser("pane").add_argument("name", help="ноутбук как в шапке: <каталог>/<файл>")
+    p = nb_cmd("export")
+    p.add_argument("--pdf", action="store_true", help="PDF (webpdf, без кода) вместо HTML")
+    p.add_argument("--open", action="store_true", help="открыть результат")
+    p.add_argument("--no-run", action="store_true",
+                   help="ничего не прогонять: выводы как есть на диске, nvim не нужен")
+    p.add_argument("--template", default=os.environ.get("JN_EXPORT_TEMPLATE"),
+                   help="шаблон nbconvert (дефолт — $JN_EXPORT_TEMPLATE, иначе lab)")
+    p.add_argument("--nbconvert", default=None,
+                   help="путь к jupyter-nbconvert (дефолт — $JN_NBCONVERT, рядом с питоном ядра, PATH)")
+    p.add_argument("--timeout", type=float, default=3600, help="секунд ждать прогонов перед экспортом")
     args = ap.parse_args(argv)
     if args.cmd == "replace":
         files = (args.old, args.new)
@@ -344,12 +370,21 @@ def main(argv: list[str] | None = None, call: Call = remote,
     if args.cmd == "history":
         return history(notebook, args.cell)
     if args.cmd == "path":
+        if args.run is None and (busy := not_finished(notebook, args.sock, args.cell, call)):
+            print(busy, file=sys.stderr)
+            return 1
         return out_path(notebook, args.cell, args.kind, args.run)
     if args.cmd == "show":
+        if args.run is None and (busy := not_finished(notebook, args.sock, args.cell, call)):
+            print(busy)
+            return 1
         return show(notebook, args.cell, args.run, args.rows, args.all)
     if args.cmd == "wait":
-        return wait.main([notebook, *args.cells, "--timeout", str(args.timeout),
-                          *(["--no-preview"] if args.no_preview else [])])
+        cells = args.cells if args.next else pin_live(notebook, args.sock, args.cells, call)
+        return wait.main([notebook, *cells, *wait_flags(args), *(["--next"] if args.next else [])])
+
+    if args.cmd == "export" and args.no_run:
+        return export_nb(None, notebook, args)
 
     sock = args.sock
     if not sock:
@@ -395,6 +430,13 @@ def main(argv: list[str] | None = None, call: Call = remote,
             return 0
         if args.cmd == "run":
             return run(nv, notebook, args)
+        if args.cmd == "interrupt":
+            return interrupt(nv, notebook, args)
+        if args.cmd == "save":
+            code = _print(nv("save", notebook))
+            if code == 0:
+                _unsaved_path(notebook).unlink(missing_ok=True)
+            return code
         if args.cmd == "replace":
             old = args.old_text if args.old_text is not None else _read(args.old)
             new = args.new_text if args.new_text is not None else _read(args.new)
@@ -410,10 +452,17 @@ def main(argv: list[str] | None = None, call: Call = remote,
                 opts["after_cell"] = args.after_cell
             else:
                 opts["at_end"] = True
-            code = _print(nv("edit_insert", opts))
+            res = nv("edit_insert", opts)
+            code = _print(res)
             if code == 0:
                 warn_unsaved(nv, notebook)
-            return code
+            if code != 0 or not args.run:
+                return code
+            if not res.get("cell_ids"):
+                print("--run: во вставке нет ячеек кода — запускать нечего", file=sys.stderr)
+                return 0
+            args.cells, args.no_wait = res["cell_ids"], False
+            return run(nv, notebook, args)
         if args.cmd == "claim":
             opts = {"notebook": notebook, "text": _read(args.file), "label": args.label}
             if args.title:
@@ -426,10 +475,86 @@ def main(argv: list[str] | None = None, call: Call = remote,
             return code
         if args.cmd == "touch":
             return _print(nv("edit_touch", args.token))
+        if args.cmd == "export":
+            return export_nb(nv, notebook, args)
     except NvimError as e:
         print(f"jn: {e}", file=sys.stderr)
         return NO_NVIM
     raise AssertionError(args.cmd)
+
+
+def run_output(p: argparse.ArgumentParser) -> None:
+    """Флаги ожидания и вывода: общие у run, wait и insert --run."""
+    p.add_argument("--timeout", type=float, default=3600)
+    p.add_argument("--no-preview", action="store_true", help="только строка итога, без начала вывода")
+    p.add_argument("--rows", type=int, default=None, help="вывод как у jn show: столько строк таблицы")
+    p.add_argument("--all", action="store_true", help="вывод целиком, как jn show --all")
+
+
+def interrupt(nv: Callable[..., dict[str, Any]], notebook: str, args: argparse.Namespace) -> int:
+    """Прервать и дождаться, пока прерванная ячейка закончится: SIGINT доходит не сразу —
+    драйвер БД снимает запрос на сервере, — а «прервал» без итога агенту ничего не говорит.
+    Прерванная ячейка закончилась (чем угодно) — код 0; не закончилась — коды jn-wait."""
+    opts: dict[str, Any] = {"notebook": notebook}
+    if args.cell:
+        opts["cell"] = args.cell
+    res = nv("agent_interrupt", opts)
+    print(json.dumps(res, ensure_ascii=False))
+    hit = res.get("interrupted") if res.get("ok") else None
+    if res.get("ok") is False:
+        return 1
+    if not hit:
+        return 0
+    code = wait.main([notebook, f"{hit['cell_id']}:{hit['run_id']}", "--timeout", str(args.timeout)])
+    return 0 if code in (wait.OK, wait.FAILED) else code
+
+
+def live_cells(notebook: str, sock: str | None, call: Call) -> dict[str, dict[str, Any]]:
+    """Ячейки ноутбука из снимка nvim по id. Сокет — `--sock` или тот, что сайдкар записал
+    в runtime.json: это доли секунды, а поиск nvim по всем сокетам стоит секунды. Сокета
+    нет — нет и ядра, а значит, и живых прогонов; nvim не ответил — тоже пусто."""
+    if not sock:
+        runtime = wait._runtime(OutDir(Path(notebook))) or {}
+        sock = runtime.get("socket") if wait._alive(runtime.get("kernel_pid")) else None
+        if not sock or not os.path.exists(sock):
+            return {}
+    try:
+        snap = call(sock, "snapshot", [notebook])
+    except NvimError:
+        return {}
+    return {c.get("id"): c for c in snap.get("cells") or [] if c.get("id")}
+
+
+def not_finished(notebook: str, sock: str | None, cell: str, call: Call) -> str | None:
+    """Прогон ячейки идёт (или кончился, а на диск не лёг) — строка об этом, иначе None.
+    На диске в это время прошлый итог, и его шапка `0ea1 #157 ok` читается как свежая."""
+    live = (live_cells(notebook, sock, call).get(cell) or {}).get("live")
+    if not live:
+        return None
+    rec = list(OutDir(Path(notebook)).records(cell))
+    prev = f"прошлый #{rec[-1].get('run_id')}: `--run {rec[-1].get('run_id')}`" if rec else "прошлых нет"
+    tail = f"\n  …{live['tail']}" if live.get("tail") else ""
+    return (f"{cell} #{live.get('run_id')} {live.get('status')} — итога ещё нет; дождаться: "
+            f"`jn wait NB {cell}`; {prev}{tail}")
+
+
+def pin_live(notebook: str, sock: str | None, cells: list[str], call: Call) -> list[str]:
+    """Ячейке без номера — номер её текущего прогона (идёт, в очереди или кончился, но
+    ещё не на диске), если nvim его знает. Без этого `jn wait 026b` во время прогона
+    вернул бы прошлый результат с диска. nvim не нашёлся — решает диск (см. wait)."""
+    bare = {c: None for c in cells if ":" not in c}
+    # на диске прогона под этим ядром нет — ожидание и так поймает первый, nvim не нужен
+    if not wait._last_finished(OutDir(Path(notebook)), bare):
+        return cells
+    live = {i: (c.get("live") or {}).get("run_id") for i, c in live_cells(notebook, sock, call).items()}
+    return [c if ":" in c or live.get(c) is None else f"{c}:{live[c]}" for c in cells]
+
+
+def wait_flags(args: argparse.Namespace) -> list[str]:
+    return ["--timeout", str(args.timeout),
+            *(["--no-preview"] if args.no_preview else []),
+            *(["--rows", str(args.rows)] if args.rows is not None else []),
+            *(["--all"] if args.all else [])]
 
 
 def run(nv: Callable[..., dict[str, Any]], notebook: str, args: argparse.Namespace) -> int:
@@ -460,8 +585,67 @@ def run(nv: Callable[..., dict[str, Any]], notebook: str, args: argparse.Namespa
     if args.no_wait:
         print(" ".join(pairs))
         return 0
-    return wait.main([notebook, *pairs, "--timeout", str(args.timeout),
-                      *(["--no-preview"] if args.no_preview else [])])
+    return wait.main([notebook, *pairs, *wait_flags(args)])
+
+
+def refresh(nv: Callable[..., dict[str, Any]], notebook: str, timeout: float) -> int:
+    """Перед экспортом: дождаться идущих прогонов, прогнать устаревшие и непрогнанные, сохранить.
+
+    Иначе в отчёт попал бы вывод, который к коду рядом уже не относится, или пустое место.
+    Ячейки, упавшие с ошибкой, не перезапускаются: их traceback и есть их вывод.
+    """
+    snap = nv("snapshot", notebook)
+    if snap.get("ok") is False:
+        return _print(snap)
+    flags = argparse.Namespace(timeout=timeout, no_preview=True, rows=None, all=False, no_wait=False)
+    busy = [f"{c['id']}:{c['live']['run_id']}" for c in snap.get("cells", [])
+            if c.get("running") and c.get("id") and c.get("live")]
+    todo = [c.get("id") or f"row:{c['start_row']}" for c in snap.get("cells", [])
+            if not c.get("running") and (c.get("stale") or not c.get("last"))]
+    with contextlib.redirect_stdout(sys.stderr):
+        if busy:
+            print(f"export: жду идущие прогоны {' '.join(busy)}")
+            if wait.main([notebook, *busy, *wait_flags(flags)]) == 2:
+                return 2
+        if todo:
+            print(f"export: прогоняю устаревшие и непрогнанные: {' '.join(todo)}")
+            flags.cells = todo
+            code = run(nv, notebook, flags)
+            if code == 2:
+                return 2
+            if code:
+                print("export: не все ячейки прошли — в отчёте будет их ошибка")
+    snap = nv("snapshot", notebook)
+    if snap.get("modified"):
+        res = nv("save", notebook)
+        if res.get("ok") is False:
+            return _print(res)
+        _unsaved_path(notebook).unlink(missing_ok=True)
+        print("export: буфер сохранён", file=sys.stderr)
+    return 0
+
+
+def export_nb(nv: Callable[..., dict[str, Any]] | None, notebook: str, args: argparse.Namespace) -> int:
+    nb = Path(notebook)
+    if nv is not None and (code := refresh(nv, notebook, args.timeout)):
+        print(f"export: не дождался прогонов (код {code}) — отчёт не собран", file=sys.stderr)
+        return code
+    tool = export.find_nbconvert(nb, args.nbconvert)
+    if tool is None:
+        print("export: нет jupyter-nbconvert — укажи --nbconvert или JN_NBCONVERT", file=sys.stderr)
+        return 1
+    built, empty = export.build(nb)
+    if empty:
+        print(f"export: без выводов на диске: {' '.join(empty)}", file=sys.stderr)
+    try:
+        out = export.convert(nb, built, tool, pdf=args.pdf, template=args.template)
+    except RuntimeError as e:
+        print(f"export: {e}", file=sys.stderr)
+        return 1
+    print(out)
+    if args.open:
+        subprocess.run(["open" if sys.platform == "darwin" else "xdg-open", str(out)], check=False)
+    return 0
 
 
 if __name__ == "__main__":

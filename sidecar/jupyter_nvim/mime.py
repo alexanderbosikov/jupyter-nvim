@@ -38,6 +38,12 @@ def render(
         out: dict[str, Any] = {"kind": "text", "text": data[PLAIN]}
         if HTML in data:
             out["has_html"] = True  # §4.5: рендерить нечем, но пусть UI знает, что оно было
+            if can_write:
+                # в nvim показывается текст, а HTML нужен экспорту: так объект выглядел бы в
+                # Jupyter — таблица polars с его `pl.Config`, оформление `report_style`
+                path = outdir.free_path(cell_id, run_id, "repr.html")
+                path.write_text(data[HTML], encoding="utf-8")
+                out["repr_html"] = str(path)
         return out
 
     if HTML in data:

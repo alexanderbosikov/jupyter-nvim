@@ -58,6 +58,15 @@ describe("запуск", function()
         buf = buffer({ "# %%", 'print("раз")', "# %%", 'print("два")' })
     end)
 
+    it("номер прогона продолжает историю с диска, а не начинается с 1", function()
+        local last = 11
+        local e = exec.new({ kernel = k, last_run_id = function() return last end }):attach()
+        assert.equals(12, e:run_at(buf, 2).run_id)
+        assert.equals(13, e:run_at(buf, 4).run_id)
+        last = 20 -- индекс дописала другая жизнь nvim
+        assert.equals(21, e:run_at(buf, 2).run_id)
+    end)
+
     it("отправляет код ячейки с её cell_id и result_expr", function()
         local run = ex:run_at(buf, 2)
 

@@ -69,11 +69,16 @@ function M.result_expr(code)
     return nil
 end
 
----@param opts table kernel, on_update, blocked
+---@param opts table kernel, on_update, blocked, last_run_id
 function M.new(opts)
     return setmetatable({
         kernel = opts.kernel,
         on_update = opts.on_update,
+        -- последний номер прогона на диске: счётчик продолжает историю, а не начинается
+        -- с 1 в каждой жизни nvim. С повторами номеров прогон из новой жизни путался со
+        -- старым тем же номером — `prune` сносил свежую запись, файл `<номер>.txt`
+        -- перезаписывался поверх чужого, «последний прогон» выбирался не тот
+        last_run_id = opts.last_run_id,
         -- «эту ячейку сейчас нельзя запускать» — предикат снаружи. Здесь спрашивают, но
         -- не решают: причина (её правит агент) живёт слоем выше и до ядра не относится
         blocked = opts.blocked,
@@ -151,7 +156,7 @@ function Exec:run(buf, cell, opts)
     -- детерминирован от содержимого, поэтому несохранённый буфер получит тот же id и
     -- не потеряет историю.
     local cell_id = cellid.ensure(buf, cell) or M.anon_id(buf, cell)
-    self._next_run = self._next_run + 1
+    self._next_run = math.max(self._next_run, self.last_run_id and self.last_run_id() or 0) + 1
     local run = {
         cell_id = cell_id,
         run_id = self._next_run,

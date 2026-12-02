@@ -17,7 +17,9 @@ $JN run "$NB" af4b 13ca
 Under each status line, indented, comes the start of every output: the table's first 5
 rows as CSV (with a `name:dtype` line), the text without blank lines and table borders —
 the first lines and the last ones, where the total or the error usually is. Often that
-answers "what came out" already; the whole of it is `$JN show "$NB" 13ca`.
+answers "what came out" already; the whole of it is `$JN show "$NB" 13ca`. Need the
+whole table anyway? Ask `run` for it up front — `--rows 200` or `--all` print the output the
+way `show` does, so no second call (and do not silence `run` to call `show` after it).
 `--no-preview` leaves the status lines only. Paths are absolute — read them as they are. `cache` means nb_utils served the query from
 its cache (`✓ из кэша` in the output), which is why it took 0.0s; the data is as old as that
 cache entry (the age is in the printed text).
@@ -50,15 +52,35 @@ What the user sees is the same as for their own key: the status under the cell (
 → «выполняется» → ✓) and the output window opening with the run, if the notebook is on
 screen (`visible`). The buffer is not saved before the run (their key does `:w`; you do not).
 
-**Your edits stay in the buffer until the user saves.** Never save it yourself: `:w` would
-also write their own unsaved changes. `jn replace` / `jn insert` (once until it is saved)
-and `jn done` say `буфер не сохранён` on stderr; when you finish, tell the user in one line
-that the notebook needs `:w` — until then the `.ipynb` on disk (Lab, git, a file sent on)
-has none of your cells.
+**Your edits stay in the buffer until it is saved — save it yourself when you finish:**
+`$JN save "$NB"` (`:w` inside nvim, so jupytext converts it; prints `{"ok":true,"saved":…}`).
+`jn replace` / `jn insert` (once until it is saved) and `jn done` say `буфер не сохранён` on
+stderr as a reminder — until the save the `.ipynb` on disk (Lab, git, a file sent on) has
+none of your cells. Do not ask the user to `:w`; the buffer is shared, so the save also
+writes whatever they typed — that is fine.
 
 `jn wait` counts only runs started under the current kernel (run numbers restart with
 every nvim restart), so an old `af4b #3` from another day does not satisfy it. Without
-`:run_id` it waits for the cell's next new run — the user's own run included.
+`:run_id` it means "the cell's run": running or queued — waits for it; finished — prints
+the last one at once; none yet under this kernel — waits for the first. So `jn wait "$NB"
+026b && jn run …` is safe. To wait for the next new run on purpose (the user is about to
+run it), add `--next`.
+
+## Stopping a run
+
+```sh
+$JN interrupt "$NB" e93d    # Ctrl+C to the kernel — only if e93d is the cell running now
+```
+
+`jn interrupt` sends a kernel interrupt (SIGINT), like the user's `:JupyterInterrupt`: a
+Redshift query is cancelled on the server by nb_utils itself — do not hunt pids in
+`stv_recents`. The kernel queue is dropped (those cells end `aborted`; rerun them with `jn
+run`). It prints JSON `{interrupted: {cell_id, run_id}, dropped: ["id:run"]}` and then waits
+for the interrupted cell to finish (`--timeout`, default 60) — its summary line, usually
+`error KeyboardInterrupt`, exit 0. Always pass the cell you mean: the interrupt hits the
+kernel, not a cell, and without the id a late call kills whatever the user started next;
+with it, a cell that is not running is refused (`not_running` / `queued`, plus `running`).
+No cell id — interrupt whatever runs.
 
 The first run of a cell that has no `jncell` yet — one the user typed or pasted by hand —
 **modifies the document**: the plugin writes `jncell="…"` into the marker. That is expected,

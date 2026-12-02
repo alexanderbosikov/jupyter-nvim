@@ -133,7 +133,7 @@ Ordered by benefit against risk.
    after which the kernel drops the rest. So the queue would have to be kept in the sidecar
    and sent one at a time.
 
-2. **Protection against accidentally joining cells.** A miss by a couple of lines across a
+2. **Protection against accidentally joining cells** — **not doing** (2026-11-24): never happened in practice. A miss by a couple of lines across a
    boundary joins two cells silently, and on save the notebook loses a cell together with
    its outputs (verified: 25/21 → 24/20). The code of the vanished cell cannot be restored
    — the history holds only a `code_sha`. **Forbidding the edit is not an option**: a guard
@@ -143,13 +143,13 @@ Ordered by benefit against risk.
    disappeared from the document. The signal is narrow, cells with no runs stay silent.
    About 40 lines; `repaint` already walks every cell.
 
-3. **The intermediate file** — **done** (`ipynb.lua`, `ftdetect/jupyter.lua`, §7.8): our
+3. **The intermediate file** — **done** (`ipynb.lua`, `ftdetect/jupyter.lua`, §7.8; the opening cache is **not doing**, 2026-11-24: opening already feels fast): our
    own `BufReadCmd`/`BufWriteCmd`, jupytext through pipes, nothing on disk but the
    notebook; raw json instead of an empty buffer on a failed read, a temporary file and
    `rename` on write. What is left is the 137 ms per opening: a proper cache — outside the
    working directory, keyed by path and mtime — would bring them back.
 
-4. **Images.** As long as image.nvim draws them, we are managing someone else's state:
+4. **Images** — **not doing** (2026-11-24). As long as image.nvim draws them, we are managing someone else's state:
    `state.images` is not cleaned up, and redrawing happens on every scroll. The only way out
    is to take the kitty protocol into our own hands — our own placement ids, and deletion by
    id when the cell changes. That is not a fix but a replacement of a layer, and the
@@ -176,7 +176,7 @@ Ordered by benefit against risk.
    alone on purpose: it resolves through PATH, where the sidecar puts our own `bin` first
    (§6.3). Both cases are pinned in `tests/health_spec.lua`.
 
-6. **Duplicate ids.** Copy a whole cell with its fence (`yy`/`p` over the span) and two
+6. **Duplicate ids** — **not doing** (2026-11-24): agent edits are already refused (`duplicate_id`), the user does not copy cells by hand. Copy a whole cell with its fence (`yy`/`p` over the span) and two
    cells carry one `jncell`: their runs land in one history, the snapshot hands both the
    same `last`, and a claim by id takes whichever `cellid.find` meets first. `generate`
    guards against collisions only when *it* makes an id; a pasted duplicate it never sees.
@@ -219,7 +219,7 @@ Ordered by benefit against risk.
     went from the prompt header to the pane file. What remains of the original idea — prose
     with an id and a history (`<!-- #region jncell=… -->`, §7.2.2) — has no use case yet.
 
-11. **Preview before an agent's edit lands.** Today `edit_replace` writes straight away; the
+11. **Preview before an agent's edit lands** — **not doing** (2026-11-24): agents write the code, the user reviews afterwards; see item 18. Today `edit_replace` writes straight away; the
     claim's mark is the only warning. A mode where the edit is shown as a diff over the cell
     and lands on a key would suit edits the user wants to vet. Two to three hours.
 
@@ -238,19 +238,18 @@ Ordered by benefit against risk.
     from nvim at all: the sidecar has `stdin.reply`, Lua ignores `input_request`, so such a
     cell can only be interrupted — the sidebar at least says it waits.
 
-14. **Export to HTML/PDF from the outputs we already have.** Today export lives outside the
-    plugin: `~/.local/bin/nb-export` wraps `jupyter nbconvert --execute` with a custom
-    `report` template, bound to `<leader>ne` / `<leader>nE` in the user's config. It has to
-    re-execute because our outputs live in `.jupyter-out`, not in the `.ipynb` (§8) — fine
-    for a notebook on local parquet (7 s), but a notebook on Redshift re-runs every query.
-    The idea: build a temporary `.ipynb` with outputs from the latest run of each cell
-    (`index.jsonl` → parquet as `text/html`, png as `image/png`, txt as `text/plain`) and
-    hand it to nbconvert without `--execute`. Forks: a cell edited after its run (`⚠`) —
-    export the stale output, skip it, or refuse; a cell never run — empty or refuse; parquet
-    tables are pages, not the whole frame — how many rows go into the report. Half a day
-    with tests.
+14. **Export to HTML/PDF from the outputs we already have** — **done** as `jn export`
+    (`sidecar/jupyter_nvim/export.py`). A temporary `.ipynb` gets the outputs of each cell's
+    last run (by `jncell`) and goes to nbconvert without `--execute`. Forks, as decided:
+    stale and never-run cells are run in the nvim kernel first, errored ones are left as is;
+    tables are not paged by us — every result with `text/html` in its bundle keeps that HTML
+    (`<run>.repr.html`, `reprs` in the record; `result_span` marks its plain repr in the
+    `.txt` so export cuts it out), so a polars frame looks exactly as Jupyter would show it,
+    with the session's `pl.Config`. Runs from before `reprs` fall back to polars'
+    `_repr_html_` of the parquet. nbconvert is found next to the kernel/sidecar python;
+    template — `--template` / `JN_EXPORT_TEMPLATE`.
 
-15. **Waiting for a run from outside: `jn-wait`.** An agent that runs a cell polls the
+15. **Waiting for a run from outside: `jn-wait`** — **done** as `jn wait` / `jn run` (`sidecar/jupyter_nvim/wait.py`, `jn.py`). An agent that runs a cell polls the
     snapshot through `nvim --remote-expr` with an until-condition (the skill's recipe).
     Polling is cheap; what hurts is that every agent rebuilds a long `luaeval` and gets the
     condition wrong (waits on `running` while the cell is still `queued`), that the
@@ -276,7 +275,7 @@ Ordered by benefit against risk.
     asking (they are Redshift queries): a rule in the skill, and a refusal without
     `--allow-sql` in the command.
 
-16. **Point in nvim, talk in Claude Code.** The user mostly works from Claude Code and
+16. **Point in nvim, talk in Claude Code** — **not doing** (2026-11-24): no longer relevant. The user mostly works from Claude Code and
     rarely sends prompts from nvim: that is where the conversation and its history are.
     So instead of pulling the conversation into nvim, let Claude Code know what the user
     is looking at. The plugin writes the focus — notebook, cell under the cursor, selection,
@@ -304,3 +303,9 @@ Ordered by benefit against risk.
     them, and one can be reverted alone (a reverse replace, with the same "text still
     there" check). Listed in `:JupyterEdits`. A cheaper step towards item 11. About three
     hours.
+19. **The code a run ran.** `index.jsonl` keeps `code_sha` but not the code, so after a
+    build cell was edited five times (`only=[...]` changing between runs) nobody can tell
+    what run #8 actually executed. Store the cell text next to the run's outputs (once per
+    `code_sha`), expose it as `jn history --code` / `jn show --run N --code`, and a diff of
+    two runs (`jn diff <cell> 8 11`). Open: retention together with outputs; a view in
+    nvim. One to two hours.

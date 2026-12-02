@@ -123,29 +123,35 @@ class OutDir:
 
     def files_of(self, record: dict[str, Any]) -> list[Path]:
         """Файлы прогона на диске — все, а не только главный: их удаляет prune."""
-        rels = {o.get("path") for o in self.outputs_of(record)} | {record.get("path"), record.get("text")}
+        rels = ({o.get("path") for o in self.outputs_of(record)} | {record.get("path"), record.get("text")}
+                | set(record.get("reprs") or []))
         return [self.base / rel for rel in sorted(r for r in rels if r)]
 
     def prune(self, cell_id: str, keep: int) -> list[int]:
-        """Оставить последние `keep` прогонов ячейки, остальные удалить вместе с файлами."""
+        """Оставить последние `keep` прогонов ячейки, остальные удалить вместе с файлами.
+
+        Удаляются записи по месту в индексе, а не по номеру: номера повторяются между
+        жизнями nvim (старый индекс без сквозной нумерации), и выбор «все с номером 1»
+        сносил вместе со старыми только что записанный прогон. Файл, на который ссылается
+        оставшаяся запись, не удаляется — у повторных номеров путь мог совпасть.
+        """
         check_cell_id(cell_id)
-        runs = [r.get("run_id") for r in self.records(cell_id)]
-        drop = set(runs[:-keep] if keep > 0 else runs)
+        records = list(self.records())
+        mine = [i for i, r in enumerate(records) if r.get("cell_id") == cell_id]
+        drop = set(mine[:-keep] if keep > 0 else mine)
         if not drop:
             return []
 
-        kept: list[dict[str, Any]] = []
-        for rec in self.records():
-            if rec.get("cell_id") == cell_id and rec.get("run_id") in drop:
-                for path in self.files_of(rec):
-                    if path.exists():
-                        os.unlink(path)
-                continue
-            kept.append(rec)
+        kept = [r for i, r in enumerate(records) if i not in drop]
+        used = {p for r in kept for p in self.files_of(r)}
+        for i in sorted(drop):
+            for path in self.files_of(records[i]):
+                if path not in used and path.exists():
+                    os.unlink(path)
 
         tmp = self.index_path.with_suffix(".jsonl.tmp")
         with tmp.open("w", encoding="utf-8") as f:
             for rec in kept:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         tmp.replace(self.index_path)
-        return sorted(d for d in drop if d is not None)
+        return sorted(r for r in (records[i].get("run_id") for i in drop) if r is not None)

@@ -56,6 +56,16 @@ describe("хранилище", function()
         assert.equals(999, s:last_record("a3f9").duration_ms)
     end)
 
+    it("max_run_id — наибольший номер по всем ячейкам, без истории 0", function()
+        local s = fixture({
+            record({ run_id = 11 }),
+            record({ cell_id = "b7e1", run_id = 14 }),
+            record({ run_id = 2 }),
+        })
+        assert.equals(14, s:max_run_id())
+        assert.equals(0, (fixture({})):max_run_id())
+    end)
+
     it("обрезанную строку пропускает, остальные читает", function()
         local s = fixture({ record({ run_id = 1 }) }, { '{"cell_id": "a3f9", "run_i' , "", vim.json.encode(record({ run_id = 5 })) })
 

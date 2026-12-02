@@ -83,8 +83,32 @@ def test_error_and_several_cells(out, capsys):
 
 def test_without_run_id_waits_for_a_new_record(out):
     alive_kernel(out)
-    out.append(rec("af4b", 1))
+    out.append(rec("af4b", 1, started="2026-10-15T06:00:00+00:00"))
     later(lambda: out.append(rec("af4b", 2)))
+    assert run(out, "af4b") == OK
+
+
+def test_without_run_id_prints_the_last_finished_run_at_once(out, capsys):
+    alive_kernel(out)
+    out.append(rec("af4b", 7))
+    out.append(rec("af4b", 8, status="error"))
+    t0 = time.monotonic()
+    assert run(out, "af4b") == FAILED
+    assert time.monotonic() - t0 < 1
+    assert "af4b #8 error" in capsys.readouterr().out
+
+
+def test_next_waits_for_a_new_run_despite_a_finished_one(out):
+    alive_kernel(out)
+    out.append(rec("af4b", 8))
+    later(lambda: out.append(rec("af4b", 9)))
+    assert run(out, "af4b", "--next") == OK
+
+
+def test_a_run_from_before_the_kernel_does_not_count_as_last(out):
+    alive_kernel(out)
+    out.append(rec("af4b", 8, started="2026-10-15T06:00:00+00:00"))
+    later(lambda: out.append(rec("af4b", 1)))
     assert run(out, "af4b") == OK
 
 
@@ -107,3 +131,17 @@ def test_kernel_died_while_waiting(out):
 def test_timeout(out):
     alive_kernel(out)
     assert main([str(out.base.parent.parent / "nb.ipynb"), "af4b:1", "--poll", "0.05", "--timeout", "0.2"]) == TIMEOUT
+
+
+def test_rows_prints_output_like_show(out, capsys):
+    alive_kernel(out)
+    (out.base / "af4b").mkdir()
+    (out.base / "af4b" / "3.txt").write_text("\n".join(f"line {i}" for i in range(30)))
+    out.append(rec("af4b", 3))
+    assert run(out, "af4b:3", "--all") == OK
+    printed = capsys.readouterr().out
+    assert "line 0" in printed and "line 29" in printed and "line 15" in printed
+
+    out.append(rec("af4b", 4, path="af4b/3.txt"))
+    assert run(out, "af4b:4") == OK
+    assert "line 15" not in capsys.readouterr().out  # обычное превью: голова и хвост

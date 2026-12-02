@@ -947,6 +947,9 @@ class KernelSession:
                     pending.setdefault("html", []).append(payload["path"])
                 elif payload.get("kind") in ("text", "html") and payload.get("text"):
                     pending["result_text"] = payload["text"]
+                    pending["result_has_repr"] = bool(payload.get("repr_html"))
+                if payload.get("repr_html"):
+                    pending.setdefault("reprs", []).append(payload["repr_html"])
             ev = Ev.RESULT if mtype == "execute_result" else Ev.DISPLAY
             self._emit(ev, ex, late, **payload)
             return
@@ -960,8 +963,9 @@ class KernelSession:
                 # не выводы прогона. Файлы удаляются при закрытии прогона, не сейчас: окно
                 # вывода до следующего кадра ещё может их перечитать
                 superseded = pending.setdefault("superseded", [])
-                superseded += pending.pop("images", []) + pending.pop("html", [])
+                superseded += pending.pop("images", []) + pending.pop("html", []) + pending.pop("reprs", [])
                 pending.pop("result_text", None)
+                pending.pop("result_has_repr", None)
             self._emit(Ev.CLEAR_OUTPUT, ex, late, wait=content.get("wait", False))
             return
 
@@ -1113,17 +1117,27 @@ class KernelSession:
         has_table = bool(table and pending.get("table_path"))
         outputs: list[dict[str, Any]] = []
 
-        blob = "\n".join(
-            part
-            for part in (
+        result = "" if has_table else pending.get("result_text", "")
+        parts = [
+            p
+            for p in (
                 stdout.text().rstrip("\n") if stdout else "",
                 stderr.text().rstrip("\n") if stderr else "",
                 # repr датафрейма, который лёг таблицей, — дубль: таблица и так будет
-                "" if has_table else pending.get("result_text", ""),
+                result,
                 "\n".join(pending.get("traceback") or []),
             )
-            if part
-        )
+            if p
+        ]
+        blob = "\n".join(parts)
+        if result and pending.get("result_has_repr"):
+            # где в текстовом файле repr результата: экспорт вырезает его и ставит HTML
+            before = parts[: [p is result for p in parts].index(True)]
+            start = sum(len(p) + 1 for p in before)
+            record["result_span"] = [start, start + len(result)]
+        reprs = [self._rel(outdir, p) for p in pending.get("reprs") or []]
+        if reprs:
+            record["reprs"] = reprs
         if blob:
             path = outdir.path_for(ex.cell_id, ex.run_id, "txt")
             path.write_text(blob + "\n", encoding="utf-8")

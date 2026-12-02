@@ -12,7 +12,8 @@
 
 Под строкой итога, с отступом, — начало вывода (`--no-preview` — без него): голова
 таблицы CSV-ом, текст без пустых строк и рамок — первые строки и последние, где обычно итог
-или ошибка. Целиком — `jn show`.
+или ошибка. Целиком — `jn show`, или сразу здесь: `--rows N` / `--all` печатают вывод
+так же, как `jn show`.
 
 Пути абсолютные. `cache` — запрос взят из кэша nb_utils (в выводе есть «✓ из кэша»): 0.0s
 не значит, что запрос пустой или не выполнялся.
@@ -22,8 +23,12 @@
 
 Номер прогона считается в nvim заново после каждого его перезапуска, поэтому `af4b:1`
 сегодня и `af4b:1` позавчера — разные прогоны. Засчитываются только записи, начатые не
-раньше, чем поднято текущее ядро (`started_at` в `runtime.json`). Без номера — ждём
-первый прогон ячейки, которого не было на диске в момент вызова.
+раньше, чем поднято текущее ядро (`started_at` в `runtime.json`).
+
+Ячейка без номера — «её прогон»: идёт или в очереди — ждём его (номер узнаёт `jn wait`
+у nvim); нет — сразу печатаем последний законченный под этим ядром; не было ни одного —
+ждём первый. `--next` — ждать следующий новый прогон, даже если прошлый уже есть
+(например, пока пользователь сам запустит ячейку).
 """
 
 from __future__ import annotations
@@ -112,6 +117,22 @@ def summary(rec: dict[str, Any], out: OutDir, paths: bool = True) -> str:
     return " · ".join(parts)
 
 
+def _last_finished(out: OutDir, want: dict[str, int | None]) -> dict[str, int]:
+    """Ячейки без `:прогон` → номер их последнего законченного прогона под текущим ядром."""
+    runtime = _runtime(out)
+    since = _time(runtime.get("started_at")) if runtime else None
+    last: dict[str, int] = {}
+    for rec in out.records():
+        cell = rec.get("cell_id")
+        if cell not in want or want[cell] is not None:
+            continue
+        started = _time(rec.get("started_at"))
+        if since and started and started < since:
+            continue
+        last[cell] = rec.get("run_id")
+    return last
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="jn-wait", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("notebook", type=Path)
@@ -120,6 +141,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dir", default=DEFAULT_DIR, help=f"каталог выводов (дефолт {DEFAULT_DIR})")
     ap.add_argument("--start-grace", type=float, default=120, help="секунд ждать, пока ядро поднимется; дефолт 120")
     ap.add_argument("--no-preview", action="store_true", help="без начала вывода под строкой итога")
+    ap.add_argument("--rows", type=int, default=None, help="вывод как у jn show: столько строк таблицы")
+    ap.add_argument("--all", action="store_true", help="вывод как у jn show --all: таблица и текст целиком")
+    ap.add_argument("--next", action="store_true",
+                    help="ячейка без номера: ждать следующий новый прогон, а не печатать последний")
     ap.add_argument("--poll", type=float, default=1.0, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
 
@@ -130,6 +155,8 @@ def main(argv: list[str] | None = None) -> int:
         want[cell] = int(run) if run else None
 
     seen = {_key(r) for r in out.records()}
+    if not args.next:
+        want.update(_last_finished(out, want))
     deadline = time.monotonic() + args.timeout
     code = OK
     gone = False
@@ -153,7 +180,11 @@ def main(argv: list[str] | None = None) -> int:
                 if since and started and started < since:
                     continue  # тот же номер из прошлой жизни nvim
             print(summary(rec, out), flush=True)
-            if not args.no_preview:
+            if args.rows is not None or args.all:
+                body = peek.show(out, rec, rows=0 if args.all else args.rows, max_text=0 if args.all else 400)
+                if body:
+                    print(body, flush=True)
+            elif not args.no_preview:
                 for line in peek.preview_lines(out, rec):
                     print(line, flush=True)
             if rec.get("status") != "ok":

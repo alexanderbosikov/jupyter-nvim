@@ -13,6 +13,7 @@ local CALLS = {
     agent_new = true,
     snapshot = true,
     agent_run = true,
+    agent_interrupt = true,
     edit_replace = true,
     edit_insert = true,
     edit_claim = true,
@@ -42,6 +43,25 @@ local function modified(notebook)
     return { ok = true, modified = vim.bo[buf].modified }
 end
 
+---Сохранить буфер ноутбука (`:w` через jupytext) — по просьбе агента, когда он закончил.
+---@param notebook string
+---@return table
+local function save(notebook)
+    local jupyter = require("jupyter")
+    local buf = jupyter.buf_of_notebook(notebook)
+    if not buf then
+        return { ok = false, reason = "no_buffer", msg = "этот ноутбук не открыт в nvim" }
+    end
+    if not vim.bo[buf].modified then
+        return { ok = true, saved = false, msg = "уже сохранён" }
+    end
+    jupyter.write_buffer(buf)
+    if vim.bo[buf].modified then
+        return { ok = false, reason = "write_failed", msg = "не записан — см. :messages" }
+    end
+    return { ok = true, saved = true }
+end
+
 ---@param path string JSON `{fn, args}`
 ---@return string JSON ответа
 function M.call(path)
@@ -57,6 +77,8 @@ function M.call(path)
         res = text(args[1])
     elseif req.fn == "modified" then
         res = modified(args[1])
+    elseif req.fn == "save" then
+        res = save(args[1])
     elseif CALLS[req.fn] then
         res = require("jupyter")[req.fn](unpack(args, 1, req.argc or #args))
     else

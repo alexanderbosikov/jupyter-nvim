@@ -897,3 +897,42 @@ def test_text_progress_reaches_an_already_imported_consumer(live):
     module = stream_text(sink.wait(done_for("a3f9")), "a3f9")
 
     assert module == "tqdm.std", "чужая ссылка на виджетный бар тоже должна быть подменена"
+
+
+def test_dataframe_keeps_its_html_repr_for_export(live):
+    """HTML, который нарисовал бы Jupyter, лежит рядом с таблицей: по нему собирается экспорт."""
+    session, sink, outdir = live()
+    session.execute("a3f9", 1, "import polars as pl\npl.DataFrame({'a': [1, 2]})")
+    sink.wait(done_for("a3f9"))
+
+    rec = outdir.last("a3f9")
+    assert rec["reprs"] == ["a3f9/1.repr.html"]
+    assert "<table" in (outdir.base / rec["reprs"][0]).read_text(encoding="utf-8")
+    assert "result_span" not in rec, "repr таблицы в текст не шёл — вырезать нечего"
+
+
+def test_html_result_marks_where_its_text_is(live):
+    """Объект с HTML без таблицы (report_style, Styler): его текст в .txt помечен для экспорта."""
+    session, sink, outdir = live()
+    session.execute("b1c2", 1, "from IPython.display import HTML\nprint('до')\nHTML('<b>жирно</b>')")
+    sink.wait(done_for("b1c2"))
+
+    rec = outdir.last("b1c2")
+    text = (outdir.base / rec["text" if "text" in rec else "path"]).read_text(encoding="utf-8")
+    start, end = rec["result_span"]
+    assert text[start:end] == "<IPython.core.display.HTML object>"
+    assert "<b>жирно</b>" in (outdir.base / rec["reprs"][0]).read_text(encoding="utf-8")
+
+
+def test_cleared_output_drops_its_repr(live):
+    session, sink, outdir = live()
+    session.execute(
+        "c3d4", 1,
+        "from IPython.display import HTML, display, clear_output\n"
+        "display(HTML('<i>кадр 1</i>'))\nclear_output(wait=True)\ndisplay(HTML('<i>кадр 2</i>'))",
+    )
+    sink.wait(done_for("c3d4"))
+
+    rec = outdir.last("c3d4")
+    assert len(rec["reprs"]) == 1
+    assert "кадр 2" in (outdir.base / rec["reprs"][0]).read_text(encoding="utf-8")

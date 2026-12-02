@@ -31,7 +31,8 @@ doing what its row names**; the rules marked ❗ apply even without reading it.
 | cells, opening a claim yourself, magics /          |                |
 | `magic_args`                                       |                |
 |                                                    |                |
-| `jn run` / `jn wait`, its exit codes and refusals, | `running.md`   |
+| `jn run` / `jn wait` / `jn interrupt` (stop a run, | `running.md`   |
+| cancel a query), exit codes and refusals,          |                |
 | «не выполнялись ячейки выше», long (Redshift) runs |                |
 |                                                    |                |
 | reading outputs with no nvim at all; touching the  | `reference.md` |
@@ -44,8 +45,8 @@ doing what its row names**; the rules marked ❗ apply even without reading it.
   no `nvim_buf_set_lines`, never "the current buffer".
 - **Never write the notebook file** (`.ipynb` or jupytext `.md`) while it is open in nvim — a
   hook reverts it. Edits only via `jn replace` / `jn insert`.
-- **Never save the buffer** (`:w` writes the user's unsaved changes too). When you finish,
-  tell the user in one line that the notebook needs `:w`.
+- **Save when you finish**: `$JN save "$NB"` (`:w` inside nvim, through jupytext). Do not ask
+  the user to save; never write the file any other way.
 - **Never move the cursor**, never start your own nvim.
 - **A refusal is not worked around** — re-read and redo, or ask.
 - **A claim you hold ends with `jn done`** — always, including "nothing changed", and
@@ -82,14 +83,21 @@ $JN snapshot "$NB" --brief        # one line per cell: id, lang, rows, heading, 
 $JN text "$NB" --cell e93d        # a cell's body exactly as in the buffer — a ready `old`
 $JN replace "$NB" /tmp/jn-old /tmp/jn-new        # old must occur exactly once
 $JN replace "$NB" --old 'limit = 100' --new 'limit = 1000'   # one line, simple quoting only
-$JN insert "$NB" /tmp/jn-ins --after-cell e93d   # new cells by place; ids in its `cell_ids`
+$JN insert "$NB" /tmp/jn-ins --after-cell e93d   # new cells by place; ids in its `cell_ids`; `--run` runs them too
 $JN run "$NB" af4b 13ca           # run by id and wait; status line + the start of each output
+$JN run "$NB" af4b --all          # … with the whole output, as `show` prints it (`--rows N` — that many rows)
 $JN show "$NB" af4b               # all outputs of the last run: table as CSV, text as is
 $JN path "$NB" af4b               # absolute path of its table — for your own polars
 $JN new "$NB" /tmp/jn-new.md      # a new notebook: created, opened, ids given, kernel up
 $JN history "$NB" af4b            # earlier runs; `show --run N` for one of them
 $JN done "$NB" "$CLAIM"           # release a claim
+$JN export "$NB" --template report [--pdf]   # HTML/PDF next to the notebook, outputs from .jupyter-out
 ```
+
+**Export with `jn export`, never `nbconvert` by hand**: the `.ipynb` holds no outputs, and
+`--execute` would re-run every query. `export` first runs, in the user's kernel, the cells that
+are stale or never ran (errored ones stay as they are), saves the buffer, then prints the path.
+`--no-run` — export what is on disk, no nvim needed.
 
 **Read results with `jn show`, not by hand.** No `read_parquet`, `cat`/`tail` of
 `.jupyter-out`, `ls -t … | head -1` (picks the wrong run), `json.load` of the `.ipynb`

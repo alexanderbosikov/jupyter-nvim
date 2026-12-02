@@ -174,3 +174,18 @@ def test_prune_deletes_every_output_of_a_run(out):
     out.prune("a3f9", keep=1)
 
     assert sorted(p.name for p in (out.base / "a3f9").iterdir()) == ["2-2.png", "2.png", "2.txt"]
+
+
+def test_prune_by_place_not_by_repeated_run_id(out):
+    """Номера повторяются между жизнями nvim: свежий #1 не должен уйти вместе со старыми #1."""
+    for run_id in (1, 1, 1, 2, 11):
+        out.append(record(run_id=run_id, started_at="2026-11-17T10:00:00+00:00"))
+    out.path_for("a3f9", 1, "parquet").write_text("свежий")
+    out.append(record(run_id=1, started_at="2026-11-19T07:19:47+00:00"))
+
+    dropped = out.prune("a3f9", keep=5)
+
+    assert dropped == [1]
+    assert [(r["run_id"], r["started_at"][:10]) for r in out.records("a3f9")] == [
+        (1, "2026-11-17"), (1, "2026-11-17"), (2, "2026-11-17"), (11, "2026-11-17"), (1, "2026-11-19")]
+    assert out.path_for("a3f9", 1, "parquet").read_text() == "свежий", "файл оставшейся записи не удаляется"

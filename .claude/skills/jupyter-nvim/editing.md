@@ -46,6 +46,10 @@ Blank lines around the piece are added when missing; the new cells' ids come bac
 the snapshot (`grep -A1`). Refusals:
 `not_found` / `ambiguous` (heading), `no_cell`, plus the checks below.
 
+**Insert and run in one call — `--run`**: the new code cells run and are waited for exactly
+like `jn run` (`--rows N` / `--all` / `--no-preview` work too); the insert's JSON line comes
+first, then the status lines. No `jq` on `cell_ids`, no second command.
+
 **The plugin checks the document before writing** and refuses (nothing written) if after the
 edit:
 
